@@ -1,0 +1,135 @@
+//@version=6
+indicator("MTF Trendlines [15m · 1h · 4h]", overlay=true, max_lines_count=10)
+
+// ── Inputs ────────────────────────────────────────────────────────────────────
+int  pivot_len = input.int(5,     "Pivot Length",    minval=2, maxval=20,
+     tooltip="Bars required on each side to confirm a pivot. Higher = fewer, stronger pivots.")
+bool show_15m  = input.bool(true, "Show 15m Lines")
+bool show_1h   = input.bool(true, "Show 1h Lines")
+bool show_4h   = input.bool(true, "Show 4h Lines")
+int  lw        = input.int(1,     "Line Width",      minval=1, maxval=4)
+
+// ── Colors (one per timeframe) ────────────────────────────────────────────────
+color c15 = color.blue
+color c1h = color.orange
+color c4h = color.teal
+
+// ── Fetch pivot highs / lows from each HTF ────────────────────────────────────
+// Pivot detection runs inside request.security so it executes on HTF bars.
+// lookahead_off prevents repainting: values are only revealed after HTF bar closes.
+[ph15, pl15] = request.security(syminfo.tickerid, "15",
+    [ta.pivothigh(high, pivot_len, pivot_len),
+     ta.pivotlow(low,  pivot_len, pivot_len)],
+    lookahead             = barmerge.lookahead_off,
+    ignore_invalid_timeframe = true)
+
+[ph60, pl60] = request.security(syminfo.tickerid, "60",
+    [ta.pivothigh(high, pivot_len, pivot_len),
+     ta.pivotlow(low,  pivot_len, pivot_len)],
+    lookahead             = barmerge.lookahead_off,
+    ignore_invalid_timeframe = true)
+
+[ph240, pl240] = request.security(syminfo.tickerid, "240",
+    [ta.pivothigh(high, pivot_len, pivot_len),
+     ta.pivotlow(low,  pivot_len, pivot_len)],
+    lookahead             = barmerge.lookahead_off,
+    ignore_invalid_timeframe = true)
+
+// ── Draw two trendlines for one TF; return bias score ─────────────────────────
+// Resistance (dashed): connects two most recent pivot HIGHS
+// Support    (solid):  connects two most recent pivot LOWS
+// Each call site keeps its own var state — safe to call three times.
+// Returns -2 (strong bear) … 0 (neutral) … +2 (strong bull)
+f_draw(series float ph, series float pl, color col, bool show) =>
+    var int   rb1    = na
+    var float rv1    = na
+    var int   rb2    = na
+    var float rv2    = na
+    var int   sb1    = na
+    var float sv1    = na
+    var int   sb2    = na
+    var float sv2    = na
+    var line  res_ln = na
+    var line  sup_ln = na
+
+    // Record only the first LTF bar where a new HTF pivot value appears
+    bool new_ph = not na(ph) and (na(ph[1]) or ph != ph[1])
+    bool new_pl = not na(pl) and (na(pl[1]) or pl != pl[1])
+
+    if new_ph
+        rb1 := rb2
+        rv1 := rv2
+        rb2 := bar_index
+        rv2 := ph
+
+    if new_pl
+        sb1 := sb2
+        sv1 := sv2
+        sb2 := bar_index
+        sv2 := pl
+
+    if show
+        if not na(rb1) and not na(rb2)
+            if na(res_ln)
+                res_ln := line.new(rb1, rv1, rb2, rv2,
+                     extend=extend.right, color=col, width=lw,
+                     style=line.style_dashed)
+            else
+                line.set_xy1(res_ln, rb1, rv1)
+                line.set_xy2(res_ln, rb2, rv2)
+
+        if not na(sb1) and not na(sb2)
+            if na(sup_ln)
+                sup_ln := line.new(sb1, sv1, sb2, sv2,
+                     extend=extend.right, color=col, width=lw)
+            else
+                line.set_xy1(sup_ln, sb1, sv1)
+                line.set_xy2(sup_ln, sb2, sv2)
+
+    // Bias: +1 if rising, -1 if falling, 0 if insufficient data
+    int rd = na(rv1) or na(rv2) ? 0 : rv2 >= rv1 ? 1 : -1
+    int sd = na(sv1) or na(sv2) ? 0 : sv2 >= sv1 ? 1 : -1
+    rd + sd
+
+// ── Execute for each timeframe ────────────────────────────────────────────────
+int b15  = f_draw(ph15,  pl15,  c15, show_15m)
+int b60  = f_draw(ph60,  pl60,  c1h, show_1h)
+int b240 = f_draw(ph240, pl240, c4h, show_4h)
+
+// ── Bias table helpers ────────────────────────────────────────────────────────
+f_lbl(int b) =>
+    b >= 2  ? "Strong Bull" :
+    b == 1  ? "Bull"        :
+    b == -1 ? "Bear"        :
+    b <= -2 ? "Strong Bear" : "Neutral"
+
+f_clr(int b) =>
+    b > 0 ? color.new(color.green, 20) :
+    b < 0 ? color.new(color.red,   20) :
+            color.new(color.gray,  40)
+
+// ── Bias table (top-right corner) ─────────────────────────────────────────────
+var table tbl = table.new(position.top_right, 2, 4,
+     border_width=1, border_color=color.new(color.gray, 60),
+     frame_color=color.new(color.gray, 40), frame_width=1)
+
+if barstate.islast
+    table.cell(tbl, 0, 0, "TF",
+         text_color=color.white, bgcolor=color.new(color.gray, 30), text_size=size.small)
+    table.cell(tbl, 1, 0, "Bias",
+         text_color=color.white, bgcolor=color.new(color.gray, 30), text_size=size.small)
+
+    table.cell(tbl, 0, 1, "15m",
+         text_color=c15, bgcolor=color.new(c15, 80), text_size=size.small)
+    table.cell(tbl, 1, 1, f_lbl(b15),
+         text_color=color.white, bgcolor=f_clr(b15), text_size=size.small)
+
+    table.cell(tbl, 0, 2, "1h",
+         text_color=c1h, bgcolor=color.new(c1h, 80), text_size=size.small)
+    table.cell(tbl, 1, 2, f_lbl(b60),
+         text_color=color.white, bgcolor=f_clr(b60), text_size=size.small)
+
+    table.cell(tbl, 0, 3, "4h",
+         text_color=c4h, bgcolor=color.new(c4h, 80), text_size=size.small)
+    table.cell(tbl, 1, 3, f_lbl(b240),
+         text_color=color.white, bgcolor=f_clr(b240), text_size=size.small)
